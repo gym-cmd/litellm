@@ -2524,6 +2524,17 @@ if MCP_AVAILABLE:
         )
         return mcp_servers[0] if reauthorizes else None
 
+    def _may_relay_rejected_client_token(scope: Scope, body: bytes) -> bool:
+        """A listing whose client sent ``Authorization`` while some server relays the upstream's rejection of it."""
+        return (
+            _scope_has_authorization_header(scope)
+            and _is_listing_body(body)
+            and any(
+                server.relays_upstream_auth_challenge
+                for server in operations.global_mcp_server_manager.get_registry().values()
+            )
+        )
+
     async def handle_streamable_http_mcp(scope: Scope, receive: Receive, send: Send) -> None:
         """Handle MCP requests through StreamableHTTP."""
         try:
@@ -2710,7 +2721,10 @@ if MCP_AVAILABLE:
                     get_route_relative_request_path(scope),
                     reauthorize_as=reauthorize_as,
                 )
-                if is_tool_call_request(body) or len(body) >= _MCP_ROUTING_PEEK_MAX_BYTES or reauthorize_as is not None
+                if is_tool_call_request(body)
+                or len(body) >= _MCP_ROUTING_PEEK_MAX_BYTES
+                or reauthorize_as is not None
+                or _may_relay_rejected_client_token(scope, body)
                 else None
             )
             if scope_response is not None:

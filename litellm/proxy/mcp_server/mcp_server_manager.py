@@ -1319,6 +1319,22 @@ def _authorization_is_admission_jwt(
     )
 
 
+def forwards_client_upstream_token(
+    mcp_server: MCPServer,
+    raw_headers: Mapping[str, str] | None,
+    user_api_key_auth: UserAPIKeyAuth | None,
+) -> bool:
+    """True when ``extra_headers`` sends this server an ``Authorization`` that is the client's own
+    upstream token, as opposed to the credential LiteLLM admission validated."""
+    headers: Final = dict(raw_headers) if raw_headers is not None else None
+    return (
+        any(header.lower() == "authorization" for header in mcp_server.extra_headers or ())
+        and _raw_header_value(headers, "authorization") is not None
+        and not should_strip_caller_authorization(mcp_server, headers, user_api_key_auth)
+        and not _authorization_is_litellm_admission_credential(headers, user_api_key_auth)
+    )
+
+
 def _server_auth_header_for(
     server: MCPServer,
     mcp_server_auth_headers: Mapping[str, str | dict[str, str]] | None,
