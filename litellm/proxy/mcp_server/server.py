@@ -111,6 +111,7 @@ from litellm.types.mcp import (
     MCPGatewaySessionsResponse,
     MCPGatewaySessionsTerminateResponse,
     MCPSpecVersion,
+    without_header,
 )
 from litellm.types.mcp_server.mcp_server_manager import MCPServer
 
@@ -2152,7 +2153,17 @@ if MCP_AVAILABLE:
                             )
                         },
                     )
-                upstream_status, upstream_www_authenticate = await _probe_upstream_auth(server.url or "", "")
+                _, forwarded = operations._prepare_mcp_server_headers(
+                    server=server,
+                    mcp_server_auth_headers=mcp_server_auth_headers,
+                    mcp_auth_header=None,
+                    oauth2_headers=oauth2_headers,
+                    raw_headers=dict(raw_headers) if raw_headers is not None else None,
+                    user_api_key_auth=user_api_key_auth,
+                )
+                upstream_status, upstream_www_authenticate = await _probe_upstream_auth(
+                    server.url or "", "", extra_headers=_probe_extra_headers(server, forwarded)
+                )
                 if upstream_status == 401 and upstream_www_authenticate:
                     raise HTTPException(
                         status_code=401,
@@ -2188,15 +2199,25 @@ if MCP_AVAILABLE:
             return None
         return _get_authorization_header_from_scope(scope)
 
+    def _probe_extra_headers(server: MCPServer, forwarded: Mapping[str, str] | None) -> Mapping[str, str] | None:
+        """What a session sends this upstream besides the credential under test: the client's values
+        for the server's ``extra_headers``, then its ``static_headers``."""
+        return without_header(
+            merge_mcp_headers(extra_headers=forwarded, static_headers=server.static_headers), "authorization"
+        )
+
     async def _probe_upstream_auth(
         url: str,
         auth_header: str,
         timeout: float = 5.0,
+        extra_headers: Mapping[str, str] | None = None,
     ) -> tuple[int, str | None]:
         """JSON-RPC initialize-probe the upstream URL to check whether the token is accepted.
 
         Uses POST so StreamableHTTP MCP servers run the same auth path as a
-        real client request. Returns (status_code, www_authenticate).
+        real client request, and sends ``extra_headers`` so an upstream that
+        routes or identifies the caller by them answers for that caller.
+        Returns (status_code, www_authenticate).
         Fails-open with (200, None) on network errors so a transient hiccup
         does not block valid requests.
 
@@ -2222,6 +2243,7 @@ if MCP_AVAILABLE:
             },
         }
         probe_headers: Final = {
+            **(extra_headers or {}),
             "Accept": "application/json, text/event-stream",
             **({"Authorization": auth_header} if auth_header else {}),
         }
@@ -2319,8 +2341,13 @@ if MCP_AVAILABLE:
             )
             for srv, (auth, extra) in prepared_headers
         )
-        probe_targets: Final[tuple[tuple[MCPServer, str, str], ...]] = tuple(
-            (srv, auth_header, srv.name if srv.is_oauth_passthrough else single_requested_name or srv.name)
+        probe_targets: Final[tuple[tuple[MCPServer, str, str, Mapping[str, str] | None], ...]] = tuple(
+            (
+                srv,
+                auth_header,
+                srv.name if srv.is_oauth_passthrough else single_requested_name or srv.name,
+                _probe_extra_headers(srv, headers),
+            )
             for srv, headers in probe_headers
             if (
                 auth_header := next(
@@ -2332,9 +2359,12 @@ if MCP_AVAILABLE:
             return
 
         probe_results: Final = await asyncio.gather(
-            *[_probe_upstream_auth(srv.url or "", auth_header) for srv, auth_header, _ in probe_targets]
+            *[
+                _probe_upstream_auth(srv.url or "", auth_header, extra_headers=extra_headers)
+                for srv, auth_header, _, extra_headers in probe_targets
+            ]
         )
-        for (_srv, _, challenge_server_name), (probe_status, _) in zip(probe_targets, probe_results):
+        for (_srv, _, challenge_server_name, _), (probe_status, _) in zip(probe_targets, probe_results):
             if probe_status == 401:
                 # Token is missing or expired: keep pass-through clients on the
                 # protected-resource discovery flow so they re-authorize against

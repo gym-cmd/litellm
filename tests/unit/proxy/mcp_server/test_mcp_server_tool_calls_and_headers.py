@@ -7607,7 +7607,136 @@ async def test_oauth_passthrough_preflight_preserves_status_contract(probe_statu
             if expected_status == 401:
                 assert "passthrough_server" in exc_info.value.headers["www-authenticate"]
 
-    probe.assert_awaited_once_with("https://upstream.example.com/mcp", "Bearer upstream-token")
+    probe.assert_awaited_once_with("https://upstream.example.com/mcp", "Bearer upstream-token", extra_headers=None)
+
+
+_UPSTREAM_REJECTION: Final = 'Bearer error="invalid_token"'
+
+
+def _header_routed_upstream(request: httpx.Request) -> httpx.Response:
+    """Sits behind a route that answers only requests carrying both of its routing headers."""
+    if request.headers.get("x-tenant") != "uk" or request.headers.get("x-route") != "blue":
+        return httpx.Response(400, text="no route")
+    return httpx.Response(401, headers={"www-authenticate": _UPSTREAM_REJECTION})
+
+
+def _header_routed_server(
+    auth_type: MCPAuth, extra_headers: Sequence[str], static_headers: dict[str, str], oauth_passthrough: bool = False
+) -> MCPServer:
+    return MCPServer(
+        server_id="routed-id",
+        name="routed",
+        alias="routed",
+        server_name="routed",
+        url="https://upstream.example.com/mcp",
+        transport=MCPTransport.http,
+        auth_type=auth_type,
+        oauth_passthrough=oauth_passthrough,
+        extra_headers=list(extra_headers),
+        static_headers=static_headers,
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("httpx_transport")
+@pytest.mark.parametrize(
+    ("extra_headers", "static_headers", "client_headers", "reaches_upstream"),
+    [
+        pytest.param(("x-tenant", "authorization"), {"X-Route": "blue"}, {"X-Tenant": "uk"}, True, id="client-and-static"),
+        pytest.param(("authorization",), {"X-Route": "blue"}, {"X-Tenant": "uk"}, False, id="client-header-not-listed"),
+        pytest.param(("x-tenant", "authorization"), {}, {"X-Tenant": "uk"}, False, id="no-static-header"),
+        pytest.param(("x-tenant", "authorization"), {"X-Route": "blue"}, {}, False, id="client-sent-no-routing-header"),
+    ],
+)
+async def test_passthrough_preflight_probes_a_header_routed_upstream_with_the_headers_a_session_sends(
+    extra_headers: Sequence[str], static_headers: dict[str, str], client_headers: dict[str, str], reaches_upstream: bool
+) -> None:
+    import respx
+
+    from litellm.proxy._types import UserAPIKeyAuth
+    from litellm.proxy.mcp_server.server import _check_passthrough_upstream_auth
+
+    server: Final = _header_routed_server(MCPAuth.none, extra_headers, static_headers, oauth_passthrough=True)
+    credentials: Final = {"x-litellm-api-key": "sk-litellm-proxy-key", "Authorization": "Bearer upstream-token"}
+
+    with (
+        patch(  # test-quality-ok: isolate authorized-server resolution so this test targets the preflight boundary
+            "litellm.proxy.mcp_server.operations._get_allowed_mcp_servers",
+            new=AsyncMock(return_value=[server]),
+        ),
+        respx.mock as upstream,
+    ):
+        probe: Final = upstream.post(server.url).mock(side_effect=_header_routed_upstream)
+        outcome: Final = await asyncio.gather(
+            _check_passthrough_upstream_auth(
+                scope=_delegate_scope([(name.lower().encode(), value.encode()) for name, value in credentials.items()]),
+                user_api_key_auth=UserAPIKeyAuth(user_id="admitted-user"),
+                mcp_servers=["routed"],
+                client_ip=None,
+                oauth2_headers={"Authorization": "Bearer upstream-token"},
+                mcp_server_auth_headers=None,
+                raw_headers={**credentials, **client_headers, "X-Unlisted": "stays-at-the-gateway"},
+            ),
+            return_exceptions=True,
+        )
+
+    assert getattr(outcome[0], "status_code", None) == (401 if reaches_upstream else None)
+    sent_headers: Final = probe.calls[0].request.headers
+    assert sent_headers.get_list("authorization") == ["Bearer upstream-token"]
+    assert "x-unlisted" not in sent_headers
+    assert all("sk-litellm-proxy-key" not in value for value in sent_headers.values())
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("httpx_transport")
+@pytest.mark.parametrize(
+    ("extra_headers", "challenged"),
+    [
+        pytest.param(("X-Tenant",), True, id="routing-header-listed"),
+        pytest.param((), False, id="routing-header-not-listed"),
+    ],
+)
+async def test_true_passthrough_tokenless_probe_reaches_a_header_routed_upstream(
+    extra_headers: Sequence[str], challenged: bool
+) -> None:
+    import respx
+
+    from litellm.proxy.mcp_server import server as server_module
+
+    server: Final = _header_routed_server(MCPAuth.true_passthrough, extra_headers, {"X-Route": "blue"})
+
+    with (
+        patch.object(  # test-quality-ok: the route handler reads the module-level manager, no injection seam
+            mcp_operations.global_mcp_server_manager, "get_mcp_server_by_name", return_value=server
+        ),
+        patch.object(  # test-quality-ok: OAuth discovery is a separate outbound sweep and is not under test here
+            mcp_operations.global_mcp_server_manager,
+            "ensure_oauth_metadata_discovered",
+            new=AsyncMock(return_value=server),
+        ),
+        patch.object(  # test-quality-ok: allowed-set resolution needs the DB; the test controls its answer
+            mcp_operations, "_get_allowed_mcp_servers", AsyncMock(return_value=[])
+        ),
+        respx.mock as upstream,
+    ):
+        upstream.post(server.url).mock(side_effect=_header_routed_upstream)
+        outcome: Final = await asyncio.gather(
+            server_module._raise_preemptive_401_for_unauthenticated_servers(
+                scope={"type": "http", "method": "POST", "path": "/mcp/routed", "headers": [(b"x-tenant", b"uk")]},
+                mcp_servers=["routed"],
+                oauth2_headers=None,
+                mcp_server_auth_headers=None,
+                user_api_key_auth=None,
+                client_ip=None,
+                raw_headers={"X-Tenant": "uk"},
+            ),
+            return_exceptions=True,
+        )
+
+    assert getattr(outcome[0], "status_code", None) == (401 if challenged else None)
+    assert (getattr(outcome[0], "headers", None) or {}).get("www-authenticate") == (
+        _UPSTREAM_REJECTION if challenged else None
+    )
 
 
 @pytest.mark.asyncio
@@ -12041,7 +12170,7 @@ async def test_modern_oauth_challenge_follows_continuation_authorization(
             if passthrough:
                 assert "resource_metadata=" in rejected.value.headers["www-authenticate"]
                 assert "invalid_token" in rejected.value.headers["www-authenticate"]
-                probe.assert_awaited_once_with(target.url, "Bearer expired-upstream-token")
+                probe.assert_awaited_once_with(target.url, "Bearer expired-upstream-token", extra_headers=None)
                 token.assert_not_awaited()
             else:
                 assert (
