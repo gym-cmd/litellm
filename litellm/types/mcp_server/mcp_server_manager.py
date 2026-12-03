@@ -32,6 +32,8 @@ def _validate_mcp_protocol_metadata(value: dict[str, object]) -> dict[str, objec
         TypeAdapter[bool](bool).validate_python(value["skip_tool_output_validation"], strict=True)
     if "tools_list_cache_ttl_seconds" in value:
         _TOOLS_LIST_CACHE_TTL_SECONDS.validate_python(value["tools_list_cache_ttl_seconds"], strict=True)
+    if "relay_upstream_auth_challenge" in value:
+        TypeAdapter[bool](bool).validate_python(value["relay_upstream_auth_challenge"], strict=True)
     return value
 
 
@@ -400,6 +402,17 @@ class MCPServer(LiteLLMBaseModel):
         """True when a caller can fix an upstream 401 by authenticating again: the client-forwarded
         token modes and gateway-vaulted per-user OAuth."""
         return self.is_client_forwarded_token or (self.is_gateway_managed_oauth2 and self.needs_user_oauth_token)
+
+    @property
+    def relays_upstream_auth_challenge(self) -> bool:
+        """True when the admin opted an ``auth_type: none`` server into answering a listing of this one
+        server with the upstream's own 401 once the upstream rejects the token the client sent through
+        ``extra_headers``. The gateway is not the authorization server for that token, so it has no
+        challenge of its own to send and absorbs the rejection unless this is set."""
+        return (
+            self.auth_type in (None, MCPAuth.none)
+            and (self.mcp_info or {}).get("relay_upstream_auth_challenge") is True
+        )
 
     @property
     def is_dcr_bridge(self) -> bool:

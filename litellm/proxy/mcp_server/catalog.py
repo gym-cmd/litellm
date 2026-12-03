@@ -841,6 +841,31 @@ def challenge_rejected_credential(server: MCPServer, outcome: ServerOutcome, lis
         scope_response.deny_reauth()
 
 
+def relay_rejected_client_token(
+    server: MCPServer, error: BaseException, listed: Sequence[MCPServer], context: OperationContext
+) -> None:
+    """Answer a listing of this one opted-in server with the upstream's own 401 when it rejected the client's token."""
+    from litellm.proxy.mcp_server.exceptions import MCPUpstreamAuthError
+    from litellm.proxy.mcp_server.faults.list_outcomes import upstream_auth_challenge
+    from litellm.proxy.mcp_server.legacy_callbacks import get_listing_scope_response
+    from litellm.proxy.mcp_server.mcp_server_manager import forwards_client_upstream_token
+
+    scope_response: Final = get_listing_scope_response()
+    if scope_response is None or len(listed) != 1 or not server.relays_upstream_auth_challenge:
+        return
+    rejection: Final = (
+        (error.status_code, error.www_authenticate)
+        if isinstance(error, MCPUpstreamAuthError)
+        else upstream_auth_challenge(error)
+    )
+    if (
+        rejection is not None
+        and rejection[0] == 401
+        and forwards_client_upstream_token(server, context.raw_headers, context.user_api_key_auth)
+    ):
+        scope_response.relay_rejection(rejection[1], server.name)
+
+
 async def get_filtered_server_tools(
     server: MCPServer,
     *,
@@ -965,6 +990,7 @@ async def get_filtered_server_tools(
         verbose_logger.debug("MCP list_tools: omitting %s; it needs upstream auth", server.name)
         outcome: Final = classify_list_exception(e)
         challenge_rejected_credential(server, outcome, allowed_mcp_servers)
+        relay_rejected_client_token(server, e, allowed_mcp_servers, context)
         return ListToolsResult(tools=[]), outcome
     except Exception as e:
         verbose_logger.exception("Error getting tools from server %s: %s", server.name, e)
@@ -1218,6 +1244,7 @@ async def list_gateway_catalog(
             except Exception as error:
                 outcome: Final = classify_list_exception(error)
                 challenge_rejected_credential(server, outcome, allowed)
+                relay_rejected_client_token(server, error, allowed, context)
                 if cursor is not None:
                     raise MCPError(
                         code=INVALID_PARAMS, message="Upstream continuation failed; start a fresh listing"

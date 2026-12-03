@@ -79,6 +79,16 @@ class OAuthScopeResponse:
                 )
             )
 
+    def relay_rejection(self, www_authenticate: str | None, server_name: str) -> None:
+        """Answer with the upstream's own 401 challenge instead of one that points at this gateway."""
+        self._refuse(
+            MCPUpstreamAuthError(
+                status_code=401,
+                www_authenticate=www_authenticate or 'Bearer error="invalid_token"',
+                server_name=server_name,
+            )
+        )
+
     def _refuse(self, error: MCPUpstreamAuthError) -> None:
         if self.pending:
             self._challenge = (

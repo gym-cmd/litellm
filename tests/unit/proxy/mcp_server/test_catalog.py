@@ -1,6 +1,6 @@
 import asyncio
 from collections.abc import Mapping, Sequence
-from types import SimpleNamespace
+from types import MappingProxyType, SimpleNamespace
 from typing import Final, Literal
 from unittest.mock import AsyncMock, MagicMock
 
@@ -1071,3 +1071,159 @@ async def test_the_challenge_names_the_url_the_client_addressed(request_path: st
     assert dict(start["headers"])[b"www-authenticate"].decode() == (
         f'Bearer resource_metadata="https://gateway.example/.well-known/oauth-protected-resource/{resource}"'
     )
+
+
+_UPSTREAM_CHALLENGE: Final = 'Bearer error="invalid_token"'
+_CLIENT_TOKEN: Final = MappingProxyType({"x-litellm-api-key": "sk-gateway", "authorization": "Bearer rejected"})
+
+
+def _forwarding_server(
+    relays: bool = True,
+    extra_headers: Sequence[str] = ("X-Tenant", "Authorization"),
+    auth_type: MCPAuth = MCPAuth.none,
+) -> MCPServer:
+    return MCPServer(
+        server_id="docs-id",
+        name="docs",
+        alias="docs",
+        url="https://upstream.example/mcp",
+        transport=MCPTransport.http,
+        auth_type=auth_type,
+        authentication_token=None if auth_type == MCPAuth.none else "k",
+        extra_headers=list(extra_headers),
+        mcp_info={"relay_upstream_auth_challenge": True} if relays else {},
+    )
+
+
+async def _listing_response_start(
+    monkeypatch: pytest.MonkeyPatch,
+    server: MCPServer,
+    raw_headers: Mapping[str, str],
+    upstream: httpx2.Response,
+    peers: Sequence[MCPServer] = (),
+) -> Mapping[str, object]:
+    manager: Final = MCPServerManager(upstream_transport=httpx2.MockTransport(lambda _request: upstream))
+    monkeypatch.setattr(mcp_operations, "global_mcp_server_manager", manager)
+    send: Final = AsyncMock()
+    gate: Final = OAuthScopeResponse(send, _GATEWAY, "/mcp")
+    context: Final = mcp_operations.prepare_context(
+        UserAPIKeyAuth(api_key="sk-gateway", user_id="u1"), raw_headers=raw_headers
+    )
+    request_token: Final = active_mcp_request_ctx_var.set(_request_context(gate, "tools/list"))
+    try:
+        started: Final = asyncio.create_task(gate({"type": "http.response.start", "status": 200, "headers": []}))
+        await asyncio.sleep(0)
+        listing, outcome = await catalog.get_filtered_server_tools(
+            server, context=context, allowed_mcp_servers=[server, *peers], prefetched_oauth_creds={}
+        )
+        gate.allow()
+        await asyncio.wait_for(started, 1)
+    finally:
+        active_mcp_request_ctx_var.reset(request_token)
+
+    assert listing.tools == []
+    assert outcome.tag != "ok"
+    return send.await_args_list[0].args[0]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("upstream_headers", "challenge"),
+    [
+        pytest.param({"www-authenticate": 'Bearer realm="orders", error="invalid_token"'}, 'Bearer realm="orders", error="invalid_token"', id="upstream-challenge-verbatim"),
+        pytest.param({}, _UPSTREAM_CHALLENGE, id="upstream-sent-no-challenge"),
+    ],
+)
+async def test_an_opted_in_server_answers_its_listing_with_the_upstreams_401_for_the_clients_token(
+    monkeypatch: pytest.MonkeyPatch, upstream_headers: Mapping[str, str], challenge: str
+) -> None:
+    start: Final = await _listing_response_start(
+        monkeypatch, _forwarding_server(), _CLIENT_TOKEN, httpx2.Response(401, headers=upstream_headers)
+    )
+
+    assert start["status"] == 401
+    assert dict(start["headers"])[b"www-authenticate"].decode() == challenge
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("server", "raw_headers", "upstream_status", "peers"),
+    [
+        pytest.param(_forwarding_server(relays=False), _CLIENT_TOKEN, 401, (), id="not-opted-in"),
+        pytest.param(_forwarding_server(), {"x-litellm-api-key": "sk-gateway"}, 401, (), id="no-client-token"),
+        pytest.param(_forwarding_server(), {"authorization": "Bearer sk-gateway"}, 401, (), id="token-is-the-gateway-key"),
+        pytest.param(
+            _forwarding_server(),
+            {"x-litellm-api-key": "sk-gateway", "authorization": "Bearer sk-gateway"},
+            401,
+            (),
+            id="gateway-key-repeated-in-authorization",
+        ),
+        pytest.param(_forwarding_server(extra_headers=("X-Tenant",)), _CLIENT_TOKEN, 401, (), id="token-not-forwarded"),
+        pytest.param(_forwarding_server(auth_type=MCPAuth.api_key), _CLIENT_TOKEN, 401, (), id="gateway-held-credential"),
+        pytest.param(_forwarding_server(), _CLIENT_TOKEN, 403, (), id="upstream-forbids"),
+        pytest.param(_forwarding_server(), _CLIENT_TOKEN, 400, (), id="upstream-rejects-the-request"),
+        pytest.param(_forwarding_server(), _CLIENT_TOKEN, 401, (_PEER,), id="listing-spans-two-servers"),
+    ],
+)
+async def test_a_listing_keeps_its_200_unless_one_opted_in_server_rejected_the_clients_own_token(
+    monkeypatch: pytest.MonkeyPatch,
+    server: MCPServer,
+    raw_headers: Mapping[str, str],
+    upstream_status: int,
+    peers: Sequence[MCPServer],
+) -> None:
+    start: Final = await _listing_response_start(
+        monkeypatch,
+        server,
+        raw_headers,
+        httpx2.Response(upstream_status, headers={"www-authenticate": _UPSTREAM_CHALLENGE}),
+        peers,
+    )
+
+    assert start["status"] == 200
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("request_name", ["ListPromptsRequest", "ListResourcesRequest", "ListResourceTemplatesRequest"])
+@pytest.mark.parametrize(
+    ("server", "relayed"),
+    [
+        pytest.param(_forwarding_server(), True, id="opted-in"),
+        pytest.param(_forwarding_server(relays=False), False, id="not-opted-in"),
+    ],
+)
+async def test_optional_listing_relays_the_upstreams_401_for_the_clients_token(
+    monkeypatch: pytest.MonkeyPatch, request_name: str, server: MCPServer, relayed: bool
+) -> None:
+    from mcp import types
+
+    from litellm.proxy import proxy_server
+
+    monkeypatch.setenv("LITELLM_SALT_KEY", "listing-relay-test")
+    monkeypatch.setattr(proxy_server, "prisma_client", None)
+    monkeypatch.setattr(mcp_operations.global_mcp_server_manager, "registry", {server.server_id: server})
+    monkeypatch.setattr(mcp_operations, "_get_allowed_mcp_servers", AsyncMock(return_value=[server]))
+    monkeypatch.setattr(
+        catalog,
+        "fetch_optional_catalog_page",
+        AsyncMock(side_effect=MCPUpstreamAuthError(401, _UPSTREAM_CHALLENGE, "docs")),
+    )
+    send: Final = AsyncMock()
+    gate: Final = OAuthScopeResponse(send, _GATEWAY, "/mcp")
+    token: Final = active_mcp_request_ctx_var.set(_request_context(gate, "prompts/list"))
+    try:
+        started: Final = asyncio.create_task(gate({"type": "http.response.start", "status": 200, "headers": []}))
+        await asyncio.sleep(0)
+        await catalog.list_gateway_catalog(
+            mcp_operations.prepare_context(UserAPIKeyAuth(api_key="sk-gateway"), raw_headers=_CLIENT_TOKEN),
+            getattr(types, request_name)(),
+        )
+        gate.allow()
+        await asyncio.wait_for(started, 1)
+    finally:
+        active_mcp_request_ctx_var.reset(token)
+
+    start: Final = send.await_args_list[0].args[0]
+    assert start["status"] == (401 if relayed else 200)
+    assert (dict(start["headers"]).get(b"www-authenticate") == _UPSTREAM_CHALLENGE.encode()) is relayed

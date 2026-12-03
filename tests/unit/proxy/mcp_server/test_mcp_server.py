@@ -3220,7 +3220,9 @@ async def test_mcp_routing_stashes_only_method_for_auth_and_replays_full_body(me
     )
 
 
-def _docs_server(auth_type: str, legacy_client_credentials: bool = False) -> MCPServer:
+def _docs_server(
+    auth_type: str, legacy_client_credentials: bool = False, relays_upstream_challenge: bool = False
+) -> MCPServer:
     return MCPServer(
         server_id="docs-id",
         name="docs",
@@ -3231,6 +3233,8 @@ def _docs_server(auth_type: str, legacy_client_credentials: bool = False) -> MCP
         token_url="https://idp.example/token" if legacy_client_credentials else None,
         client_id="client" if legacy_client_credentials else None,
         client_secret="secret" if legacy_client_credentials else None,
+        extra_headers=["Authorization"] if relays_upstream_challenge else None,
+        mcp_info={"relay_upstream_auth_challenge": True} if relays_upstream_challenge else None,
     )
 
 
@@ -3260,6 +3264,11 @@ def _docs_server(auth_type: str, legacy_client_credentials: bool = False) -> MCP
         ("/mcp/docs", "tools/list", "cursor-before-method", ["docs"], _docs_server("oauth_delegate"), "holds"),
         ("/mcp/docs", "tools/call", "cursor-after-method", ["docs"], _docs_server("oauth_delegate"), "holds"),
         ("/mcp/docs", "ping", "duplicate-method", ["docs"], _docs_server("oauth_delegate"), "none"),
+        ("/mcp", "tools/list", "plain", None, _docs_server("none", relays_upstream_challenge=True), "holds"),
+        ("/mcp/docs", "prompts/list", "plain", ["docs"], _docs_server("none", relays_upstream_challenge=True), "holds"),
+        ("/mcp", "tools/list", "cursor-after-method", None, _docs_server("none", relays_upstream_challenge=True), "holds"),
+        ("/mcp", "ping", "plain", None, _docs_server("none", relays_upstream_challenge=True), "none"),
+        ("/mcp", "tools/list", "plain", None, _docs_server("none"), "none"),
     ],
 )
 async def test_mcp_routing_holds_a_single_servers_listing_response_for_a_reauth_challenge(
