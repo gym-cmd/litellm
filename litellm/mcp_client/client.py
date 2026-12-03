@@ -544,6 +544,9 @@ class MCPClient:
         self._elicitation_callback: ElicitationCallback | None = elicitation_callback
         self._logging_callback: Callable | None = logging_callback
         self._upstream_transport: httpx2.AsyncBaseTransport | None = upstream_transport
+        # Extension settings to declare to the upstream on behalf of the calling client (initialize
+        # capabilities, or the 2026-07-28 per-request envelope). Client info is never taken from the caller.
+        self.client_extensions: Mapping[str, Mapping[str, object]] | None = None
         self._session_callbacks_override: _SessionCallbackMap | None = None
         # handle the basic auth value if provided
         if auth_value:
@@ -568,6 +571,9 @@ class MCPClient:
             callbacks["logging_callback"] is not None,
             self.skip_tool_output_validation,
         )
+
+    def _declared_extensions(self) -> dict[str, dict[str, object]] | None:  # mutable-ok: ClientSession takes dicts
+        return {key: dict(value) for key, value in (self.client_extensions or {}).items()} or None
 
     def route_session_callbacks(self, callbacks: _SessionCallbackMap) -> None:
         self._session_callbacks_override = callbacks
@@ -739,6 +745,7 @@ class MCPClient:
                         )
                         if self._elicitation_callback is not None
                         else None,
+                        extensions=self._declared_extensions(),
                     ),
                 )
             ),
@@ -801,6 +808,7 @@ class MCPClient:
                         sampling_callback=session_kwargs["sampling_callback"],
                         elicitation_callback=session_kwargs["elicitation_callback"],
                         logging_callback=session_kwargs["logging_callback"],
+                        extensions=self._declared_extensions(),
                     )
                     session: Final = await session_ctx.__aenter__()
                     try:
@@ -1224,6 +1232,7 @@ class MCPClient:
                     request_state=state,
                     progress_callback=on_progress,
                     allow_input_required=True,
+                    meta=call_tool_request_params.meta or None,
                 )
 
             return await self._request_with_interaction(

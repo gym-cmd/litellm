@@ -595,6 +595,7 @@ if MCP_AVAILABLE:
         INVALID_REQUEST,
         CallToolRequestParams,
         CallToolResult,
+        ClientCapabilities,
         GetPromptRequestParams,
         Implementation,
         InitializeRequest,
@@ -964,6 +965,7 @@ if MCP_AVAILABLE:
                 client_ip,
             ) = await get_or_extract_auth_context()
             request: Final[object] = getattr(ctx, "request", None)
+            client_capabilities: Final[object] = getattr(getattr(ctx, "session", None), "client_capabilities", None)
             yield operations.prepare_context(
                 auth,
                 token,
@@ -979,6 +981,9 @@ if MCP_AVAILABLE:
                     MCPRequestHandler.get_guardrail_bearer_token(request.headers, auth)
                     if isinstance(request, StarletteRequest)
                     else None
+                ),
+                client_capabilities=(
+                    client_capabilities if isinstance(client_capabilities, ClientCapabilities) else None
                 ),
             )
 
