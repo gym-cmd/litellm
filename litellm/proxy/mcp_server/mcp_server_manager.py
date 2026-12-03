@@ -55,6 +55,7 @@ from mcp.types import (
     ListToolsResult,
     PaginatedRequestParams,
     Prompt,
+    RequestParamsMeta,
     ResourceTemplate,
 )
 from mcp.types import Tool as MCPTool
@@ -107,6 +108,7 @@ from litellm.proxy.mcp_server.auth.user_api_key_auth_mcp import (  # noqa: F401 
     is_mcp_admitted_user_subject,
 )
 from litellm.proxy.mcp_server.catalog import _configuration_identity, _DiscoveryCache, _DiscoveryKey
+from litellm.proxy.mcp_server.client_meta import client_meta_for_upstream
 from litellm.proxy.mcp_server.contracts import OperationContext
 from litellm.proxy.mcp_server.elicitation_handler import (
     MCP_ELICITATION_AVAILABLE,
@@ -454,6 +456,7 @@ class MCPServerConfig(TypedDict, total=False):
     available_on_public_internet: bool
     delegate_auth_to_upstream: bool
     oauth_passthrough: bool
+    forward_client_meta: ReadOnly[bool]
     allow_sampling: bool
     allow_elicitation: bool
     aws_access_key_id: str
@@ -2964,6 +2967,7 @@ class MCPServerManager:
                 available_on_public_internet=bool(server_config.get("available_on_public_internet", True)),
                 delegate_auth_to_upstream=bool(server_config.get("delegate_auth_to_upstream", False)),
                 oauth_passthrough=bool(server_config.get("oauth_passthrough", False)),
+                forward_client_meta=bool(server_config.get("forward_client_meta", False)),
                 dcr_bridge=config_dcr_bridge,
                 per_server_oauth_discovery=config_per_server_oauth_discovery,
                 # AWS SigV4 fields
@@ -6879,6 +6883,7 @@ class MCPServerManager:
         allow_input_required: bool = False,
         input_responses: InputResponses | None = None,
         request_state: str | None = None,
+        client_meta: RequestParamsMeta | None = None,
     ) -> CallToolResult | InputRequiredResult:
         """
         Call a regular MCP tool using the MCP client.
@@ -7012,11 +7017,13 @@ class MCPServerManager:
         )
         persistent_session: Final = await self._upstream_session_for(client, mcp_server, raw_headers)
 
+        forwarded_meta: Final = client_meta_for_upstream(mcp_server, client_meta)
         call_tool_params: Final = MCPCallToolRequestParams(
             name=original_tool_name,
             arguments=arguments,
             input_responses=input_responses,
             request_state=request_state,
+            _meta=forwarded_meta,
         )
 
         if _obo_retry_applies(mcp_server, subject_token):
@@ -7374,6 +7381,7 @@ class MCPServerManager:
         catalog_auth_header: str | None | EllipsisType = ...,
         listed_tool: MCPTool | None | EllipsisType = ...,
         incoming_bearer_token: SecretStr | None | EllipsisType = ...,
+        client_meta: RequestParamsMeta | None = None,
     ) -> CallToolResult | InputRequiredResult:
         """
         Call a tool with the given name and arguments
@@ -7536,6 +7544,7 @@ class MCPServerManager:
                 allow_input_required=wire_compat is WireCompat.MODERN,
                 input_responses=input_responses,
                 request_state=request_state,
+                client_meta=client_meta,
             )
 
         return await self._gather_openapi_tool_tasks(tasks, proxy_logging_obj)

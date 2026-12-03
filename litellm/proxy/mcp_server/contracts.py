@@ -7,7 +7,7 @@ from datetime import datetime
 from types import EllipsisType, MappingProxyType
 from typing import TYPE_CHECKING, Final, Literal, Protocol, TypeAlias
 
-from mcp.types import ErrorData, InputRequest, InputResponse, InputResponses
+from mcp.types import ErrorData, InputRequest, InputResponse, InputResponses, RequestParamsMeta
 from pydantic import SecretStr
 from typing_extensions import ReadOnly, TypedDict
 
@@ -149,3 +149,4 @@ class AuthorizedToolCall:
     input_responses: InputResponses | None = None
     request_state: str | None = None
     flatten_url_elicitation: bool = False
+    client_meta: RequestParamsMeta | None = None

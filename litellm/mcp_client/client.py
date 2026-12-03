@@ -1224,6 +1224,7 @@ class MCPClient:
                     request_state=state,
                     progress_callback=on_progress,
                     allow_input_required=True,
+                    meta=call_tool_request_params.meta or None,
                 )
 
             return await self._request_with_interaction(

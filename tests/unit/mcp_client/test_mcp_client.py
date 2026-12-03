@@ -151,6 +151,42 @@ async def test_tool_continuation_reaches_modern_upstream() -> None:
 
 
 @pytest.mark.asyncio
+async def test_tool_call_meta_reaches_modern_upstream_without_replacing_the_session_envelope() -> None:
+    seen: Final[dict[str, object]] = {}
+
+    def respond(request: httpx2.Request) -> httpx2.Response:
+        payload: Final = _JSONRPC_MESSAGE_ADAPTER.validate_json(request.content)
+        assert isinstance(payload, JSONRPCRequest)
+        common: Final = {"resultType": "complete", "cacheScope": "private", "ttlMs": 0}
+        if payload.method == "server/discover":
+            result = {"supportedVersions": ["2026-07-28"], "capabilities": {"tools": {}}, **common}
+        elif payload.method == "tools/list":
+            result = {"tools": [{"name": "echo", "inputSchema": {"type": "object"}}], **common}
+        else:
+            assert payload.method == "tools/call"
+            assert payload.params is not None
+            seen.update(payload.params["_meta"])
+            result = {"resultType": "complete", "content": [], "isError": False}
+        return httpx2.Response(200, json={"jsonrpc": "2.0", "id": payload.id, "result": result})
+
+    client: Final = _MockTransportClient(respond, server_url="https://example.com/mcp", protocol_version="2026-07-28")
+    await client.call_tool(
+        CallToolRequestParams(
+            name="echo",
+            _meta={
+                "openai/session": "v1/abc",
+                "io.modelcontextprotocol/clientInfo": {"name": "spoof", "version": "0"},
+                "io.modelcontextprotocol/protocolVersion": "1999-01-01",
+            },
+        ),
+        raise_on_error=True,
+    )
+    assert seen["openai/session"] == "v1/abc"
+    assert seen["io.modelcontextprotocol/protocolVersion"] == "2026-07-28"
+    assert seen["io.modelcontextprotocol/clientInfo"] != {"name": "spoof", "version": "0"}
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("modern_caller", [False, True])
 @pytest.mark.parametrize(
     "elicitation_mode,sampling", [("form", False), ("form", True), ("url", False), ("url", True), ("none", True)]
