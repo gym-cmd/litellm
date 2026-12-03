@@ -21,6 +21,7 @@ from mcp.types import (
     CallToolRequest,
     CallToolRequestParams,
     CallToolResult,
+    ClientCapabilities,
     DiscoverRequest,
     DiscoverResult,
     GetPromptRequest,
@@ -2166,6 +2167,7 @@ async def execute_mcp_tool(
     incoming_bearer_token: SecretStr | None | EllipsisType = ...,
     flatten_url_elicitation: bool = False,
     client_meta: RequestParamsMeta | None = None,
+    client_capabilities: ClientCapabilities | None = None,
     **kwargs: Unpack[ToolCallLoggingData],  # kwargs-ok: preserves the existing REST and decorated logging call contract
 ) -> CallToolResult | InputRequiredResult:
     context: Final = prepare_context(
@@ -2191,6 +2193,7 @@ async def execute_mcp_tool(
         request_state=request_state,
         flatten_url_elicitation=flatten_url_elicitation,
         client_meta=client_meta,
+        client_capabilities=client_capabilities,
     )
     return await GatewayOperations().execute(operation, context)
 
@@ -2215,6 +2218,7 @@ async def _execute_mcp_tool(
     incoming_bearer_token: SecretStr | None | EllipsisType = ...,
     flatten_url_elicitation: bool = False,
     client_meta: RequestParamsMeta | None = None,
+    client_capabilities: ClientCapabilities | None = None,
     **kwargs: Unpack[ToolCallLoggingData],
 ) -> CallToolResult | InputRequiredResult:
     """
@@ -2535,6 +2539,7 @@ async def _execute_mcp_tool(
             request_state=request_state,
             incoming_bearer_token=incoming_bearer_token,
             client_meta=client_meta,
+            client_capabilities=client_capabilities,
         )
         response = await (
             url_elicitation_as_error_result(managed_execution)
@@ -3111,6 +3116,7 @@ async def call_mcp_tool(
     incoming_bearer_token: SecretStr | None | EllipsisType = ...,
     guardrail_auth: UserAPIKeyAuth | None = None,
     client_meta: RequestParamsMeta | None = None,
+    client_capabilities: ClientCapabilities | None = None,
     **kwargs: Unpack[_CallMcpToolOptions],
 ) -> CallToolResult | InputRequiredResult:
     """
@@ -3176,6 +3182,7 @@ async def call_mcp_tool(
             requested_server_id=scoped_server.server_id if scoped_server is not None else None,
             guardrail_auth=guardrail_auth,
             client_meta=client_meta,
+            client_capabilities=client_capabilities,
             **kwargs,
         )
     except Exception as e:
@@ -3418,6 +3425,7 @@ async def _handle_managed_mcp_tool(
     catalog_auth_header: str | None,
     incoming_bearer_token: SecretStr | None | EllipsisType = ...,
     client_meta: RequestParamsMeta | None = None,
+    client_capabilities: ClientCapabilities | None = None,
 ) -> CallToolResult | InputRequiredResult:
     """Handle tool execution for managed server tools. ``catalog_auth_header`` is the header the client
     supplied, which keys the caller's catalog slot; ``mcp_auth_header`` may already be the resolved
@@ -3446,6 +3454,7 @@ async def _handle_managed_mcp_tool(
         request_state=request_state,
         incoming_bearer_token=incoming_bearer_token,
         client_meta=client_meta,
+        client_capabilities=client_capabilities,
     )
     verbose_logger.debug("CALL TOOL RESULT: %s", call_tool_result)
     return call_tool_result
@@ -3693,6 +3702,7 @@ async def _execute_mcp_server_tool_call(
             incoming_bearer_token=context.incoming_bearer_token,
             guardrail_auth=guardrail_auth,
             client_meta=params.meta,
+            client_capabilities=context.client_capabilities,
             **data,  # for logging
         )
     except MCPMissingUserEnvVarsError as e:
@@ -3947,6 +3957,7 @@ def prepare_context(
     wire_compat: WireCompat = WireCompat.LEGACY,
     protocol_version: str | None = None,
     incoming_bearer_token: SecretStr | None | EllipsisType = ...,
+    client_capabilities: ClientCapabilities | None = None,
 ) -> OperationContext:
     return OperationContext(
         _caller=user_api_key_auth,
@@ -3960,6 +3971,7 @@ def prepare_context(
         wire_compat=wire_compat,
         protocol_version=protocol_version,
         incoming_bearer_token=incoming_bearer_token,
+        client_capabilities=client_capabilities,
     )
 
 
@@ -4162,6 +4174,7 @@ class GatewayOperations:
                     incoming_bearer_token=context.incoming_bearer_token,
                     flatten_url_elicitation=operation.flatten_url_elicitation,
                     client_meta=operation.client_meta,
+                    client_capabilities=operation.client_capabilities,
                     **operation.logging_data,
                 )
             case ListToolsRequest(params=params):

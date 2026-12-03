@@ -7,7 +7,7 @@ from datetime import datetime
 from types import EllipsisType, MappingProxyType
 from typing import TYPE_CHECKING, Final, Literal, Protocol, TypeAlias
 
-from mcp.types import ErrorData, InputRequest, InputResponse, InputResponses, RequestParamsMeta
+from mcp.types import ClientCapabilities, ErrorData, InputRequest, InputResponse, InputResponses, RequestParamsMeta
 from pydantic import SecretStr
 from typing_extensions import ReadOnly, TypedDict
 
@@ -73,6 +73,7 @@ class OperationContext:
     wire_compat: WireCompat = WireCompat.LEGACY
     protocol_version: str | None = None
     incoming_bearer_token: SecretStr | None | EllipsisType = field(default=..., repr=False)
+    client_capabilities: ClientCapabilities | None = None
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "_caller", copy_caller(self._caller))
@@ -150,3 +151,4 @@ class AuthorizedToolCall:
     request_state: str | None = None
     flatten_url_elicitation: bool = False
     client_meta: RequestParamsMeta | None = None
+    client_capabilities: ClientCapabilities | None = None

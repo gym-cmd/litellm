@@ -240,6 +240,11 @@ class MCPServer(LiteLLMBaseModel):
     # ``tools/call`` (#51171). Keys the protocol or the gateway own are never
     # forwarded; see ``client_meta_for_upstream``.
     forward_client_meta: bool = False
+    # Opt-in: MCP extension identifiers (e.g. ``io.modelcontextprotocol/ui``) whose
+    # client-declared settings the gateway declares to the upstream on ``tools/call``.
+    # Only ``capabilities.extensions`` entries named here are forwarded; see
+    # ``client_extensions_for_upstream``.
+    forward_client_extensions: tuple[str, ...] = ()
     dcr_bridge: bool | None = None
     per_server_oauth_discovery: bool = False
     is_byok: bool = False

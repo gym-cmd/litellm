@@ -187,6 +187,59 @@ async def test_tool_call_meta_reaches_modern_upstream_without_replacing_the_sess
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("protocol_version", ["auto", "2025-06-18", "2026-07-28"])
+@pytest.mark.parametrize(
+    "declared", [None, {"io.modelcontextprotocol/ui": {"mimeTypes": ["text/html;profile=mcp-app"]}}]
+)
+async def test_client_extensions_are_declared_to_the_upstream(
+    protocol_version: str, declared: dict[str, dict[str, object]] | None
+) -> None:
+    capabilities: Final[list[tuple[str, object]]] = []
+    client_infos: Final[list[object]] = []
+
+    def respond(request: httpx2.Request) -> httpx2.Response:
+        if request.method != "POST":
+            return httpx2.Response(405)
+        payload: Final = _JSONRPC_MESSAGE_ADAPTER.validate_json(request.content)
+        if not isinstance(payload, JSONRPCRequest):
+            return httpx2.Response(202)
+        params: Final = payload.params or {}
+        envelope: Final = params.get("_meta") or {}
+        modern: Final = {"resultType": "complete", "cacheScope": "private", "ttlMs": 0}
+        if payload.method == "initialize":
+            capabilities.append((payload.method, params["capabilities"]))
+            client_infos.append(params["clientInfo"])
+            negotiated: Final = LATEST_HANDSHAKE_VERSION if protocol_version == "auto" else protocol_version
+            result = {
+                "protocolVersion": negotiated,
+                "capabilities": {"tools": {}},
+                "serverInfo": {"name": "s", "version": "1"},
+            }
+        else:
+            if protocol_version == "2026-07-28":
+                capabilities.append((payload.method, envelope["io.modelcontextprotocol/clientCapabilities"]))
+                client_infos.append(envelope["io.modelcontextprotocol/clientInfo"])
+            if payload.method == "server/discover":
+                result = {"supportedVersions": ["2026-07-28"], "capabilities": {"tools": {}}, **modern}
+            elif payload.method == "tools/list":
+                result = {"tools": [{"name": "echo", "inputSchema": {"type": "object"}}], **modern}
+            else:
+                result = {"content": [], "isError": False, "resultType": "complete"}
+        return httpx2.Response(200, json={"jsonrpc": "2.0", "id": payload.id, "result": result})
+
+    client: Final = _MockTransportClient(
+        respond, server_url="https://example.com/mcp", protocol_version=protocol_version
+    )
+    client.client_extensions = declared
+    await client.call_tool(CallToolRequestParams(name="echo"), raise_on_error=True)
+
+    expected: Final = {"extensions": declared} if declared else {}
+    assert capabilities
+    assert all(seen == expected for _, seen in capabilities), capabilities
+    assert all(info["name"] in {"mcp", "litellm"} for info in client_infos), client_infos
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("modern_caller", [False, True])
 @pytest.mark.parametrize(
     "elicitation_mode,sampling", [("form", False), ("form", True), ("url", False), ("url", True), ("none", True)]
